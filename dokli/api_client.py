@@ -68,7 +68,9 @@ class APIClient:
         body = params.pop("body", None)
 
         for key, value in params.items():
-            if key in path:
+            # Only ``{key}`` placeholders are path params; a plain substring
+            # match would swallow query params like ``q`` in ``mysql.search``.
+            if f"{{{key}}}" in path:
                 path_params[key] = value
             else:
                 query_params[key] = value

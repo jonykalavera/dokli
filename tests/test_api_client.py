@@ -56,3 +56,25 @@ class TestRequestBody:
         kwargs = session.post.call_args.kwargs
         assert kwargs["data"] == "raw"
         assert "json" not in kwargs
+
+
+class TestRequestParams:
+    """Query/path parameter routing tests."""
+
+    def test_sends_param_named_like_part_of_the_route_as_query(self, mocker):
+        """We expect a query param whose name occurs in the route (q in mysql.search) to be sent."""
+        client, session = _client(mocker)
+        client.request("GET", "mysql.search", {"q": "orders", "limit": 5})
+
+        kwargs = session.get.call_args.kwargs
+        assert kwargs["params"] == {"q": "orders", "limit": 5}
+        assert kwargs["url"] == "https://example.com/api/mysql.search"
+
+    def test_fills_path_placeholders(self, mocker):
+        """We expect {name} placeholders in the path to be filled and not sent as query params."""
+        client, session = _client(mocker)
+        client.request("GET", "items/{itemId}", {"itemId": "abc", "q": "x"})
+
+        kwargs = session.get.call_args.kwargs
+        assert kwargs["url"] == "https://example.com/api/items/abc"
+        assert kwargs["params"] == {"q": "x"}
