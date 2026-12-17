@@ -56,7 +56,10 @@ class APIRequest:
 def _infer_param_type(param: dict[str, Any]) -> type:
     """Infer the type of a parameter from OpenAPI."""
     schema = param.get("schema", {})
-    param_type = schema.get("type", "string")  # Por defecto, string
+    param_type = schema.get("type", "string")
+    if isinstance(param_type, list):
+        non_null_types = [item for item in param_type if item != "null"]
+        param_type = non_null_types[0] if len(non_null_types) == 1 else "string"
     return OPENAPI_TO_PYTHON.get(param_type, str)
 
 

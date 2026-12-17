@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import signal
+import stat
 import sys
 import termios
 import tty
@@ -206,11 +207,11 @@ async def _run_remote_command(ws: ClientConnection, command: str, timeout: float
             except asyncio.TimeoutError:
                 await ws.send(payload.encode())
                 continue
-            except websockets.exceptions.ConnectionClosed:
+            except websockets.exceptions.ConnectionClosed as err:
                 parsed = _parse_command_result(buffer, start, end)
                 if parsed is None:
                     _write_partial(buffer, token)
-                    emit_error("Terminal connection closed before the remote command finished.")
+                    emit_error(f"Terminal connection closed before the remote command finished{_close_detail(err)}.")
                 break
             buffer += chunk if isinstance(chunk, bytes) else chunk.encode("utf-8")
             parsed = _parse_command_result(buffer, start, end)
@@ -308,8 +309,26 @@ async def _relay(ws: ClientConnection) -> None:
         with contextlib.suppress(asyncio.CancelledError):
             await task
     for task in done:
-        with contextlib.suppress(Exception):  # noqa: BLE001 - surface later if needed.
-            task.result()
+        task.result()
+
+
+async def _read_input(fd: int) -> bytes:
+    """Wait for stdin without leaving a blocked executor thread on cancellation."""
+    if stat.S_ISREG(os.fstat(fd).st_mode):
+        return os.read(fd, 4096)
+    loop = asyncio.get_running_loop()
+    ready = loop.create_future()
+
+    def mark_ready() -> None:
+        if not ready.done():
+            ready.set_result(None)
+
+    loop.add_reader(fd, mark_ready)
+    try:
+        await ready
+        return os.read(fd, 4096)
+    finally:
+        loop.remove_reader(fd)
 
 
 async def _read_stdin(ws: ClientConnection) -> None:
@@ -321,10 +340,9 @@ async def _read_stdin(ws: ClientConnection) -> None:
     container exec there is no outer shell, so this is the whole session; the
     host-SSH endpoint closes itself, making this a harmless fallback there.
     """
-    loop = asyncio.get_running_loop()
     line = b""
     while True:
-        data = await loop.run_in_executor(None, os.read, sys.stdin.fileno(), 4096)
+        data = await _read_input(sys.stdin.fileno())
         if not data:
             break
         await ws.send(data)
@@ -346,10 +364,16 @@ async def _read_socket(ws: ClientConnection) -> None:
         async for chunk in ws:
             data = chunk if isinstance(chunk, bytes) else chunk.encode("utf-8")
             _write_stdout(data)
-    except websockets.exceptions.ConnectionClosed:
-        # The transport was force-closed (e.g. after an exit line) or the
-        # server ended the session: this is the normal end of the terminal.
-        pass
+    except websockets.exceptions.ConnectionClosed as err:
+        raise RuntimeError(f"Terminal connection closed{_close_detail(err)}") from err
+
+
+def _close_detail(err: websockets.exceptions.ConnectionClosed) -> str:
+    """Describe the peer's close frame when available."""
+    close = err.rcvd
+    if close is None:
+        return " (no close frame)"
+    return f" (code {close.code}, reason: {close.reason or 'none'})"
 
 
 def _write_stdout(data: bytes) -> None:
