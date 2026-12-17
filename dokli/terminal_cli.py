@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import signal
+import stat
 import sys
 import termios
 import tty
@@ -313,6 +314,8 @@ async def _relay(ws: ClientConnection) -> None:
 
 async def _read_input(fd: int) -> bytes:
     """Wait for stdin without leaving a blocked executor thread on cancellation."""
+    if stat.S_ISREG(os.fstat(fd).st_mode):
+        return os.read(fd, 4096)
     loop = asyncio.get_running_loop()
     ready = loop.create_future()
 

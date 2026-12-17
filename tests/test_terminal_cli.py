@@ -81,6 +81,13 @@ class TestTerminalSize:
 class TestBridge:
     """Bidirectional stdin/socket bridge tests."""
 
+    def test_reads_regular_file_input(self, tmp_path):
+        """Redirecting a file to stdin works even with epoll-based event loops."""
+        path = tmp_path / "input"
+        path.write_bytes(b"hello\n")
+        with path.open("rb") as stream:
+            assert asyncio.run(_read_input(stream.fileno())) == b"hello\n"
+
     def test_blocked_input_can_be_cancelled(self):
         """Closing a socket must not leave a blocked stdin worker at shutdown."""
         import os
