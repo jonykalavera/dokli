@@ -41,6 +41,13 @@ class TestAPIClICommand:
     def _connection(self) -> ConnectionConfig:
         return ConnectionConfig(name="test-env", url="https://example.com", api_key="x" * 64)
 
+    @pytest.mark.parametrize("types", [["string", "null"], ["null", "string"]])
+    def test_nullable_schema_type_registers_parameter(self, types):
+        """Nullable OpenAPI 3.1 types must not break command registration."""
+        request = APIRequest(route="/server.one", params=[{"name": "serverId", "schema": {"type": types}}])
+        command = _api_command_factory(self._connection(), request)
+        assert command.__signature__.parameters["server_id"].annotation is str
+
     def test_required_params_stay_positional(self):
         """We expect required params to be positional arguments (no default)."""
         request = APIRequest(

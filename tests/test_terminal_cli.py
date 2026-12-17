@@ -12,6 +12,7 @@ from dokli.terminal_cli import (
     _is_exit_line,
     _parse_command_result,
     _partial_output,
+    _read_input,
     _read_stdin,
     _read_socket,
     _run_remote_command,
@@ -80,6 +81,24 @@ class TestTerminalSize:
 class TestBridge:
     """Bidirectional stdin/socket bridge tests."""
 
+    def test_blocked_input_can_be_cancelled(self):
+        """Closing a socket must not leave a blocked stdin worker at shutdown."""
+        import os
+
+        async def cancel_read(fd):
+            task = asyncio.create_task(_read_input(fd))
+            await asyncio.sleep(0)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+        read_fd, write_fd = os.pipe()
+        try:
+            asyncio.run(cancel_read(read_fd))
+        finally:
+            os.close(read_fd)
+            os.close(write_fd)
+
     def test_forwards_stdin_and_socket(self, mocker, monkeypatch):
         """We expect stdin bytes to reach the socket and socket bytes to reach stdout."""
         ws = FakeWebSocket()
@@ -88,7 +107,7 @@ class TestBridge:
         stdin.isatty.return_value = False
         stdin.fileno.return_value = 3
         monkeypatch.setattr("dokli.terminal_cli.sys.stdin", stdin)
-        monkeypatch.setattr("dokli.terminal_cli.os.read", lambda fd, n: b"")  # EOF immediately
+        mocker.patch("dokli.terminal_cli._read_input", side_effect=[b""])
         write = mocker.Mock()
         monkeypatch.setattr("dokli.terminal_cli._write_stdout", write)
 
@@ -103,7 +122,7 @@ class TestBridge:
         stdin.fileno.return_value = 3
         monkeypatch.setattr("dokli.terminal_cli.sys.stdin", stdin)
         reads = iter([b"hello\r", b""])
-        monkeypatch.setattr("dokli.terminal_cli.os.read", lambda fd, n: next(reads))
+        mocker.patch("dokli.terminal_cli._read_input", side_effect=reads)
 
         asyncio.run(_read_stdin(ws))
         assert ws.sent == [b"hello\r"]
@@ -118,6 +137,18 @@ class TestBridge:
         asyncio.run(_read_socket(ws))
         assert b"".join(call.args[0] for call in write.call_args_list) == b"ab\x1b[2J"
 
+    def test_socket_denial_reports_reason(self):
+        """An abnormal close explains why an interactive terminal ended."""
+        from websockets.exceptions import ConnectionClosedError
+        from websockets.frames import Close
+
+        class DeniedSocket(FakeWebSocket):
+            async def __anext__(self):
+                raise ConnectionClosedError(Close(4003, "Not authorized"), None)
+
+        with pytest.raises(RuntimeError, match="4003.*Not authorized"):
+            asyncio.run(_read_socket(DeniedSocket()))
+
     def test_exit_line_closes_socket(self, mocker, monkeypatch):
         """We expect an exit line to force-close the socket."""
         ws = FakeWebSocket()
@@ -126,7 +157,7 @@ class TestBridge:
         stdin.fileno.return_value = 3
         monkeypatch.setattr("dokli.terminal_cli.sys.stdin", stdin)
         reads = iter([b"exit\r", b""])
-        monkeypatch.setattr("dokli.terminal_cli.os.read", lambda fd, n: next(reads))
+        mocker.patch("dokli.terminal_cli._read_input", side_effect=reads)
         close = mocker.Mock()
         monkeypatch.setattr("dokli.terminal_cli._close_socket", close)
 
@@ -142,7 +173,7 @@ class TestBridge:
         stdin.fileno.return_value = 3
         monkeypatch.setattr("dokli.terminal_cli.sys.stdin", stdin)
         reads = iter([b"echo exit\r", b""])
-        monkeypatch.setattr("dokli.terminal_cli.os.read", lambda fd, n: next(reads))
+        mocker.patch("dokli.terminal_cli._read_input", side_effect=reads)
         close = mocker.Mock()
         monkeypatch.setattr("dokli.terminal_cli._close_socket", close)
 
@@ -505,6 +536,22 @@ class TestRunRemoteCommand:
 
         close.assert_called_once()
         assert "remote error line" in capsys.readouterr().out
+
+    def test_connection_closed_reports_server_reason(self, capsys):
+        """A one-shot command reports the server's close code and reason."""
+        import typer
+        from websockets.exceptions import ConnectionClosedError
+        from websockets.frames import Close
+
+        class DeniedSocket(FakeWebSocket):
+            async def recv(self):
+                raise ConnectionClosedError(Close(4003, "Not authorized"), None)
+
+        with pytest.raises(typer.Exit):
+            asyncio.run(_run_remote_command(DeniedSocket(), "whoami"))
+        err = capsys.readouterr().err
+        assert "4003" in err
+        assert "Not authorized" in err
 
 
 class TestPartialOutput:
